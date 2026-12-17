@@ -2,7 +2,9 @@ import asyncio
 import logging
 import os
 from datetime import datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
+import aiohttp
 import aiosqlite
 from aiohttp import web
 from aiogram import Bot, Dispatcher, F, Router
@@ -15,18 +17,27 @@ from aiogram.types import (
     InlineKeyboardMarkup,
     KeyboardButton,
     LabeledPrice,
+    MenuButtonWebApp,
     Message,
     PreCheckoutQuery,
     ReplyKeyboardMarkup,
     WebAppInfo,
 )
 
-# Краще задати BOT_TOKEN у змінних середовища (Environment Variables) на хостингу,
-# але залишив fallback для зручності
-BOT_TOKEN = os.getenv("BOT_TOKEN", "9212989849:AAHZg8bZA8QI0FXaJYGq9CUjfk3w36CgpR0")
-WEB_APP_URL = os.getenv("WEB_APP_URL", "https://svitloalert.netlify.app")
+BOT_TOKEN = os.getenv("BOT_TOKEN", "9212989849:AAHZg8bZA8QI0FXaJYGq9CUjfk3w36CgpR0").strip()
+WEB_APP_URL = os.getenv("WEB_APP_URL", "https://svitloalert.netlify.app").strip()
+MENU_BUTTON_TEXT = os.getenv("MENU_BUTTON_TEXT", "📱 Додаток").strip()
 DB_PATH = os.getenv("DB_PATH", "power_bot.db")
-PORT = int(os.getenv("PORT", 10000))
+PORT = int(os.getenv("PORT", "10000"))
+KYIV_TZ = ZoneInfo("Europe/Kyiv")
+
+GITHUB_DATA_URLS = {
+    "kyiv-region": "https://raw.githubusercontent.com/uapowerguardkit/outage-data-ua/main/data/kyiv-region.json",
+    "kyiv": "https://raw.githubusercontent.com/uapowerguardkit/outage-data-ua/main/data/kyiv.json",
+    "dnipro-region": "https://raw.githubusercontent.com/uapowerguardkit/outage-data-ua/main/data/dnipro-region.json",
+    "odesa-region": "https://raw.githubusercontent.com/uapowerguardkit/outage-data-ua/main/data/odesa-region.json",
+    "donetsk-region": "https://raw.githubusercontent.com/uapowerguardkit/outage-data-ua/main/data/donetsk-region.json",
+}
 
 logging.basicConfig(level=logging.INFO)
 router = Router()
@@ -36,7 +47,7 @@ TEXTS = {
         "choose_lang": "Оберіть мову / Выберите язык / Choose language:",
         "lang_saved": "Мову збережено: Українська",
         "main_menu": "<b>SVITLO.ALERT</b> — головне меню:",
-        "btn_app": "📱 Відкрити Mini App",
+        "btn_app": "📱 Додаток",
         "btn_schedule": "📅 Графік зараз",
         "btn_places": "📍 Мої місця",
         "btn_add_place": "➕ Додати місце",
@@ -55,12 +66,14 @@ TEXTS = {
         "place_saved": "Додано місце <b>{name}</b> (черга <code>{queue}</code>).",
         "status_on": "🟢 Зараз світло <b>є</b>",
         "status_off": "🔴 Зараз світла <b>немає</b>",
+        "status_maybe": "🟡 Можливе відключення",
         "next_off": "Наступне вимкнення: <b>{t}</b>",
         "next_on": "Наступне включення: <b>{t}</b>",
         "no_more_events": "Більше подій за графіком на сьогодні немає.",
         "schedule_header": "📍 <b>{name}</b> (черга <code>{queue}</code>)\n{status}\n{next_info}\n\n<b>Розклад на сьогодні:</b>",
         "slot_off": "• {start} – {end} — 🔴 без світла",
         "slot_on": "• {start} – {end} — 🟢 зі світлом",
+        "slot_maybe": "• {start} – {end} — 🟡 можливе",
         "event_off": "🔴 <b>{name}</b> (черга <code>{queue}</code>): за графіком вимкнули світло ({t}).",
         "event_on": "🟢 <b>{name}</b> (черга <code>{queue}</code>): за графіком увімкнули світло ({t}).",
         "donate_choose": "Підтримати SVITLO.ALERT (Telegram Stars):",
@@ -72,7 +85,7 @@ TEXTS = {
         "choose_lang": "Оберіть мову / Выберите язык / Choose language:",
         "lang_saved": "Язык сохранён: Русский",
         "main_menu": "<b>SVITLO.ALERT</b> — главное меню:",
-        "btn_app": "📱 Открыть Mini App",
+        "btn_app": "📱 Приложение",
         "btn_schedule": "📅 График сейчас",
         "btn_places": "📍 Мои места",
         "btn_add_place": "➕ Добавить место",
@@ -91,12 +104,14 @@ TEXTS = {
         "place_saved": "Добавлено место <b>{name}</b> (очередь <code>{queue}</code>).",
         "status_on": "🟢 Сейчас свет <b>есть</b>",
         "status_off": "🔴 Сейчас света <b>нет</b>",
+        "status_maybe": "🟡 Возможное отключение",
         "next_off": "Следующее отключение: <b>{t}</b>",
         "next_on": "Следующее включение: <b>{t}</b>",
         "no_more_events": "Больше событий по графику на сегодня нет.",
         "schedule_header": "📍 <b>{name}</b> (очередь <code>{queue}</code>)\n{status}\n{next_info}\n\n<b>Расписание на сегодня:</b>",
         "slot_off": "• {start} – {end} — 🔴 без света",
         "slot_on": "• {start} – {end} — 🟢 со светом",
+        "slot_maybe": "• {start} – {end} — 🟡 возможно",
         "event_off": "🔴 <b>{name}</b> (очередь <code>{queue}</code>): по графику выключили свет ({t}).",
         "event_on": "🟢 <b>{name}</b> (очередь <code>{queue}</code>): по графику включили свет ({t}).",
         "donate_choose": "Поддержать SVITLO.ALERT (Telegram Stars):",
@@ -108,7 +123,7 @@ TEXTS = {
         "choose_lang": "Оберіть мову / Выберите язык / Choose language:",
         "lang_saved": "Language saved: English",
         "main_menu": "<b>SVITLO.ALERT</b> — main menu:",
-        "btn_app": "📱 Open Mini App",
+        "btn_app": "📱 Mini App",
         "btn_schedule": "📅 Schedule Now",
         "btn_places": "📍 My Places",
         "btn_add_place": "➕ Add Place",
@@ -127,12 +142,14 @@ TEXTS = {
         "place_saved": "Added place <b>{name}</b> (queue <code>{queue}</code>).",
         "status_on": "🟢 Power is currently <b>ON</b>",
         "status_off": "🔴 Power is currently <b>OFF</b>",
+        "status_maybe": "🟡 Possible outage",
         "next_off": "Next outage: <b>{t}</b>",
         "next_on": "Next restoration: <b>{t}</b>",
         "no_more_events": "No more scheduled events for today.",
         "schedule_header": "📍 <b>{name}</b> (queue <code>{queue}</code>)\n{status}\n{next_info}\n\n<b>Today's schedule:</b>",
         "slot_off": "• {start} – {end} — 🔴 power off",
         "slot_on": "• {start} – {end} — 🟢 power on",
+        "slot_maybe": "• {start} – {end} — 🟡 possible",
         "event_off": "🔴 <b>{name}</b> (queue <code>{queue}</code>): scheduled power outage ({t}).",
         "event_on": "🟢 <b>{name}</b> (queue <code>{queue}</code>): scheduled power restored ({t}).",
         "donate_choose": "Support SVITLO.ALERT (Telegram Stars):",
@@ -146,6 +163,10 @@ TEXTS = {
 class AddPlaceState(StatesGroup):
     name = State()
     queue = State()
+
+
+def now_kyiv() -> datetime:
+    return datetime.now(KYIV_TZ).replace(tzinfo=None)
 
 
 async def init_db() -> None:
@@ -207,7 +228,6 @@ def main_kb(lang: str) -> ReplyKeyboardMarkup:
     t = TEXTS[lang]
     return ReplyKeyboardMarkup(
         keyboard=[
-            [KeyboardButton(text=t["btn_app"], web_app=WebAppInfo(url=WEB_APP_URL))],
             [KeyboardButton(text=t["btn_schedule"]), KeyboardButton(text=t["btn_places"])],
             [KeyboardButton(text=t["btn_add_place"]), KeyboardButton(text=t["btn_donate"])],
             [KeyboardButton(text=t["btn_lang"])],
@@ -237,46 +257,112 @@ def donate_kb() -> InlineKeyboardMarkup:
     )
 
 
-# Повертає список інтервалів на день: (start_dt, end_dt, is_on)
-async def get_schedule_for_queue(queue_code: str, day: datetime) -> list[tuple[datetime, datetime, bool]]:
+def _fallback_slots(day: datetime) -> list[tuple[datetime, datetime, str]]:
     base = day.replace(hour=0, minute=0, second=0, microsecond=0)
     raw = [
-        (time(0, 0), time(8, 0), True),
-        (time(8, 0), time(12, 0), False),
-        (time(12, 0), time(18, 0), True),
-        (time(18, 0), time(22, 0), False),
-        (time(22, 0), time(23, 59), True),
+        (time(0, 0), time(8, 0), "on"),
+        (time(8, 0), time(12, 0), "off"),
+        (time(12, 0), time(18, 0), "on"),
+        (time(18, 0), time(22, 0), "off"),
+        (time(22, 0), time(23, 59), "on"),
     ]
     return [
         (
             datetime.combine(base.date(), s),
             datetime.combine(base.date(), e) + (timedelta(minutes=1) if e == time(23, 59) else timedelta(0)),
-            is_on,
+            st,
         )
-        for s, e, is_on in raw
+        for s, e, st in raw
     ]
 
 
+async def get_schedule_for_queue(
+    queue_code: str, day: datetime, region: str = "kyiv-region"
+) -> list[tuple[datetime, datetime, str]]:
+    url = GITHUB_DATA_URLS.get(region, GITHUB_DATA_URLS["kyiv-region"])
+    group_key = f"GPV{queue_code.strip()}"
+    base = day.replace(hour=0, minute=0, second=0, microsecond=0)
+
+    try:
+        timeout = aiohttp.ClientTimeout(total=8)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(url) as resp:
+                if resp.status != 200:
+                    return _fallback_slots(day)
+                data = await resp.json(content_type=None)
+    except Exception:
+        return _fallback_slots(day)
+
+    hours_map = None
+    fact_data = (data or {}).get("fact", {}).get("data", {})
+    for ts_str, groups in fact_data.items():
+        try:
+            d = datetime.fromtimestamp(int(ts_str), tz=KYIV_TZ).replace(tzinfo=None)
+        except Exception:
+            continue
+        if d.year == base.year and d.month == base.month and d.day == base.day:
+            if isinstance(groups, dict) and group_key in groups:
+                hours_map = groups[group_key]
+                break
+
+    if not hours_map:
+        preset_group = (data or {}).get("preset", {}).get("data", {}).get(group_key, {})
+        weekday_key = "7" if base.weekday() == 6 else str(base.weekday() + 1)
+        if isinstance(preset_group, dict) and weekday_key in preset_group:
+            hours_map = preset_group[weekday_key]
+
+    if not isinstance(hours_map, dict):
+        return _fallback_slots(day)
+
+    slots: list[tuple[datetime, datetime, str]] = []
+    for h in range(1, 25):
+        raw_val = str(hours_map.get(str(h), "yes")).lower()
+        if raw_val == "no":
+            state = "off"
+        elif raw_val in {"maybe", "first", "second"}:
+            state = "maybe"
+        else:
+            state = "on"
+
+        start_dt = base + timedelta(hours=h - 1)
+        end_dt = base + timedelta(hours=h)
+        if slots and slots[-1][2] == state:
+            prev_s, _, prev_st = slots[-1]
+            slots[-1] = (prev_s, end_dt, prev_st)
+        else:
+            slots.append((start_dt, end_dt, state))
+
+    return slots or _fallback_slots(day)
+
+
 def evaluate_power_now(
-    slots: list[tuple[datetime, datetime, bool]], now: datetime
-) -> tuple[bool | None, str | None, datetime | None]:
-    current_is_on = None
-    for idx, (start, end, is_on) in enumerate(slots):
+    slots: list[tuple[datetime, datetime, str]], now: datetime
+) -> tuple[str | None, str | None, datetime | None]:
+    current_state = None
+    for idx, (start, end, state) in enumerate(slots):
         if start <= now < end:
-            current_is_on = is_on
-            for next_start, _, next_on in slots[idx + 1 :]:
-                if next_on != is_on:
-                    return current_is_on, ("on" if next_on else "off"), next_start
-            return current_is_on, None, None
-    return current_is_on, None, None
+            current_state = state
+            for next_start, _, next_state in slots[idx + 1 :]:
+                if next_state != state:
+                    return current_state, next_state, next_start
+            return current_state, None, None
+    return current_state, None, None
 
 
 async def format_schedule_text(name: str, queue_code: str, lang: str, now: datetime) -> str:
     t = TEXTS[lang]
     slots = await get_schedule_for_queue(queue_code, now)
-    is_on, next_type, next_dt = evaluate_power_now(slots, now)
+    state, next_type, next_dt = evaluate_power_now(slots, now)
 
-    status_line = t["status_on"] if is_on is True else (t["status_off"] if is_on is False else "—")
+    if state == "on":
+        status_line = t["status_on"]
+    elif state == "off":
+        status_line = t["status_off"]
+    elif state == "maybe":
+        status_line = t["status_maybe"]
+    else:
+        status_line = "—"
+
     if next_type == "off" and next_dt:
         next_line = t["next_off"].format(t=next_dt.strftime("%H:%M"))
     elif next_type == "on" and next_dt:
@@ -285,9 +371,14 @@ async def format_schedule_text(name: str, queue_code: str, lang: str, now: datet
         next_line = t["no_more_events"]
 
     lines = [t["schedule_header"].format(name=name, queue=queue_code, status=status_line, next_info=next_line)]
-    for start, end, slot_on in slots:
+    for start, end, slot_state in slots:
         end_str = "24:00" if end.date() > start.date() and end.hour == 0 and end.minute == 0 else end.strftime("%H:%M")
-        tpl = t["slot_on"] if slot_on else t["slot_off"]
+        if slot_state == "on":
+            tpl = t["slot_on"]
+        elif slot_state == "maybe":
+            tpl = t["slot_maybe"]
+        else:
+            tpl = t["slot_off"]
         lines.append(tpl.format(start=start.strftime("%H:%M"), end=end_str))
 
     return "\n".join(lines)
@@ -348,10 +439,10 @@ async def step_queue(message: Message, state: FSMContext) -> None:
         return
 
     data = await state.get_data()
-    now = datetime.now()
+    now = now_kyiv()
     slots = await get_schedule_for_queue(queue_code, now)
-    is_on, _, _ = evaluate_power_now(slots, now)
-    init_state = "on" if is_on is True else ("off" if is_on is False else None)
+    cur_state, _, _ = evaluate_power_now(slots, now)
+    init_state = cur_state if cur_state in {"on", "off"} else None
 
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute(
@@ -422,7 +513,7 @@ async def btn_schedule_now(message: Message) -> None:
 
     if len(rows) == 1:
         _, name, queue_code = rows[0]
-        text = await format_schedule_text(name, queue_code, lang, datetime.now())
+        text = await format_schedule_text(name, queue_code, lang, now_kyiv())
         await message.answer(text, parse_mode="HTML")
         return
 
@@ -450,7 +541,7 @@ async def cb_sched_place(callback: CallbackQuery) -> None:
         return
 
     name, queue_code = row
-    text = await format_schedule_text(name, queue_code, lang, datetime.now())
+    text = await format_schedule_text(name, queue_code, lang, now_kyiv())
     await callback.message.edit_text(text, parse_mode="HTML")
     await callback.answer()
 
@@ -489,10 +580,9 @@ async def on_paid(message: Message) -> None:
 
 
 async def power_watcher(bot: Bot) -> None:
-    """Перевіряє щохвилини і шле повідомлення в момент включення або вимкнення."""
     while True:
         try:
-            now = datetime.now()
+            now = now_kyiv()
             async with aiosqlite.connect(DB_PATH) as db:
                 cur = await db.execute(
                     """
@@ -502,8 +592,7 @@ async def power_watcher(bot: Bot) -> None:
                     """
                 )
                 places = await cur.fetchall()
-
-                slots_cache: dict[str, list[tuple[datetime, datetime, bool]]] = {}
+                slots_cache: dict[str, list[tuple[datetime, datetime, str]]] = {}
 
                 for place_id, user_id, name, queue_code, last_state, lang in places:
                     lang = lang or "uk"
@@ -512,25 +601,23 @@ async def power_watcher(bot: Bot) -> None:
                     if queue_code not in slots_cache:
                         slots_cache[queue_code] = await get_schedule_for_queue(queue_code, now)
 
-                    is_on, _, _ = evaluate_power_now(slots_cache[queue_code], now)
-                    if is_on is None:
+                    cur_state, _, _ = evaluate_power_now(slots_cache[queue_code], now)
+                    if cur_state not in {"on", "off"}:
                         continue
 
-                    new_state = "on" if is_on else "off"
-
                     if last_state is None:
-                        await db.execute("UPDATE places SET last_state = ? WHERE id = ?", (new_state, place_id))
+                        await db.execute("UPDATE places SET last_state = ? WHERE id = ?", (cur_state, place_id))
                         await db.commit()
                         continue
 
-                    if new_state != last_state:
+                    if cur_state != last_state:
                         msg = (
                             t["event_on"].format(name=name, queue=queue_code, t=now.strftime("%H:%M"))
-                            if new_state == "on"
+                            if cur_state == "on"
                             else t["event_off"].format(name=name, queue=queue_code, t=now.strftime("%H:%M"))
                         )
                         await bot.send_message(user_id, msg, parse_mode="HTML")
-                        await db.execute("UPDATE places SET last_state = ? WHERE id = ?", (new_state, place_id))
+                        await db.execute("UPDATE places SET last_state = ? WHERE id = ?", (cur_state, place_id))
                         await db.commit()
         except Exception as exc:
             logging.exception("Watcher error: %s", exc)
@@ -554,16 +641,17 @@ async def handle_api_schedule(request: web.Request) -> web.Response:
     queue = request.query.get("queue", "2.2")
     day = request.query.get("day", "today")
 
-    target_dt = datetime.now() + (timedelta(days=1) if day == "tomorrow" else timedelta(0))
-    raw_slots = await get_schedule_for_queue(queue, target_dt)
+    now = now_kyiv()
+    target_dt = now + (timedelta(days=1) if day == "tomorrow" else timedelta(0))
+    raw_slots = await get_schedule_for_queue(queue, target_dt, region=region)
     slots = [
         {
             "from": s.strftime("%H:%M"),
             "to": "24:00" if e.date() > s.date() and e.hour == 0 and e.minute == 0 else e.strftime("%H:%M"),
-            "on": is_on,
-            "state": "on" if is_on else "off",
+            "on": st == "on",
+            "state": st,
         }
-        for s, e, is_on in raw_slots
+        for s, e, st in raw_slots
     ]
 
     return web.json_response(
@@ -572,7 +660,7 @@ async def handle_api_schedule(request: web.Request) -> web.Response:
             "region": region,
             "queue": queue,
             "day": day,
-            "updated_at": datetime.now().strftime("%H:%M"),
+            "updated_at": now.strftime("%H:%M"),
             "slots": slots,
         },
         headers=CORS_HEADERS,
@@ -593,18 +681,24 @@ async def start_web_server() -> web.AppRunner:
     await runner.setup()
     site = web.TCPSite(runner, "0.0.0.0", PORT)
     await site.start()
-    logging.info("HTTP сервер запущено на порту %s", PORT)
     return runner
 
 
 async def main() -> None:
-    if not BOT_TOKEN or "ВСТАВ_СЮДИ" in BOT_TOKEN:
-        raise RuntimeError("Встав свій токен від @BotFather у BOT_TOKEN!")
+    if not BOT_TOKEN:
+        raise RuntimeError("Задай змінну середовища BOT_TOKEN на Render!")
 
     await init_db()
     bot = Bot(token=BOT_TOKEN)
     dp = Dispatcher()
     dp.include_router(router)
+
+    await bot.set_chat_menu_button(
+        menu_button=MenuButtonWebApp(
+            text=MENU_BUTTON_TEXT[:64],
+            web_app=WebAppInfo(url=WEB_APP_URL),
+        )
+    )
 
     web_runner = await start_web_server()
     watcher = asyncio.create_task(power_watcher(bot))
